@@ -1,0 +1,6 @@
+{
+  "name": "حكايات الشاطبية — شرح قصصي ميسّر لحرز الأماني",
+  "description": "رحلة قصصية وتعليمية ميسّرة لفهم أبواب متن الشاطبية (حرز الأماني ووجه التهاني) مع توضيح الأبيات بيتاً بيتاً وفك رموز القراء السبعة.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
