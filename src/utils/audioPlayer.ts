@@ -1,13 +1,5 @@
-export type VoiceOption = 'hamed' | 'shakir' | 'zariyah' | 'Charon' | 'Kore';
-export type NarrationMode = 'story' | 'poetry' | 'explain';
-
-export const VOICE_OPTIONS: { id: VoiceOption; label: string }[] = [
-  { id: 'hamed', label: 'حامد · صوت فصيح وقور' },
-  { id: 'shakir', label: 'شاكر · صوت عربي دافئ' },
-  { id: 'zariyah', label: 'زارية · صوت تعليمي واضح' },
-  { id: 'Charon', label: 'Gemini · راوٍ وقور' },
-  { id: 'Kore', label: 'Gemini · صوت تعليمي' },
-];
+/** Prose narration only: verses are recited by a human reader (see verseRecitation.ts). */
+export type NarrationMode = 'story' | 'explain';
 
 export class TtsRequestError extends Error {
   code: string;
@@ -26,11 +18,10 @@ const inFlightRequests = new Map<string, Promise<string>>();
 
 export async function fetchArabicNarrationUrl(
   text: string,
-  voice: VoiceOption = 'hamed',
   mode: NarrationMode = 'story',
   signal?: AbortSignal
 ): Promise<string> {
-  const key = `${voice}|${mode}|${text}`;
+  const key = `${mode}|${text}`;
   const cached = clientAudioCache.get(key);
   if (cached) {
     return cached;
@@ -45,7 +36,7 @@ export async function fetchArabicNarrationUrl(
     const response = await fetch('/api/tts', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, voice, mode }),
+      body: JSON.stringify({ text, mode }),
       signal,
     });
 
@@ -88,12 +79,11 @@ export async function fetchArabicNarrationUrl(
 
 export function prefetchArabicNarration(
   text: string,
-  voice: VoiceOption = 'hamed',
   mode: NarrationMode = 'story'
 ): void {
-  const key = `${voice}|${mode}|${text}`;
+  const key = `${mode}|${text}`;
   if (clientAudioCache.has(key) || inFlightRequests.has(key)) return;
-  void fetchArabicNarrationUrl(text, voice, mode).catch(() => {
+  void fetchArabicNarrationUrl(text, mode).catch(() => {
     // Silent background prefetch
   });
 }

@@ -1,6 +1,8 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
@@ -11,23 +13,54 @@ import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+// `node server.ts --production` works on every OS (inline NODE_ENV=... does not on Windows).
+if (process.argv.includes('--production')) process.env.NODE_ENV = 'production';
+
 const PORT = Number(process.env.PORT) || 3000;
 const BASE_CACHE_DIR =
   process.env.NODE_ENV === 'production'
-    ? path.join('/tmp', 'shatibiyyah-cache')
+    ? path.join(os.tmpdir(), 'shatibiyyah-cache')
     : path.resolve(__dirname, '.cache');
 const AUDIO_CACHE_DIR = path.join(BASE_CACHE_DIR, 'tts-audio');
 const EXPLAIN_CACHE_DIR = path.join(BASE_CACHE_DIR, 'explanations');
 
-const NEURAL_ARABIC_VOICES: Record<string, string> = {
-  hamed: 'ar-SA-HamedNeural',
-  shakir: 'ar-EG-ShakirNeural',
-  zariyah: 'ar-SA-ZariyahNeural',
-};
+// Free Microsoft Edge neural voice (no API key). Verses are never synthesized:
+// the client plays a human recitation for them; this voice only reads prose.
+const NARRATION_VOICE = 'ar-SA-HamedNeural';
 
-const GEMINI_VOICES = new Set(['Charon', 'Kore']);
+function readDataJson<T>(file: string): T {
+  return JSON.parse(readFileSync(path.resolve(__dirname, 'src/data', file), 'utf8')) as T;
+}
 
-// Lazily initialized Gemini client (v1beta supports Gemini 4 + thinkingConfig + responseSchema + Gemini 3.8 TTS)
+// Whole story/chapter sentences as displayed -> fully vocalized spoken form, with
+// case endings and numbers written out (e.g. "من البيت 255" -> "مِنَ البَيْتِ الخَامِسِ...").
+// Longest first, so a sentence wins over any shorter string it contains.
+const SPOKEN_SENTENCES = Object.entries(readDataJson<Record<string, string>>('spokenText.json')).sort(
+  (a, b) => b[0].length - a[0].length
+);
+
+// Fallback for any other text (e.g. verse explanations): bare word -> vocalized form
+// for this domain, so the voice stops guessing vowels (e.g. الناظم -> النَّاظِم).
+const PRONUNCIATION_LEXICON = readDataJson<Record<string, string>>('pronunciationLexicon.json');
+
+const LEXICON_VERSION = crypto
+  .createHash('sha1')
+  .update(JSON.stringify([SPOKEN_SENTENCES, PRONUNCIATION_LEXICON]))
+  .digest('hex')
+  .slice(0, 8);
+const ARABIC_HARAKAT = /[ً-ْٰ]/;
+
+function vocalizeForSpeech(text: string): string {
+  let out = text;
+  for (const [written, spoken] of SPOKEN_SENTENCES) {
+    if (out.includes(written)) out = out.split(written).join(spoken);
+  }
+  return out.replace(/[ء-يٱً-ْٰ]+/g, (word) =>
+    ARABIC_HARAKAT.test(word) ? word : (PRONUNCIATION_LEXICON[word] ?? word)
+  );
+}
+
+// Lazily initialized Gemini client (v1beta supports Gemini 4 + thinkingConfig + responseSchema)
 let sharedGeminiClient: GoogleGenAI | null = null;
 function getGeminiClient(): GoogleGenAI {
   if (!sharedGeminiClient) {
@@ -121,7 +154,7 @@ async function writePersistentJsonCache(key: string, data: unknown): Promise<voi
 }
 
 function sanitizeArabicForSsml(input: string): string {
-  return input
+  return vocalizeForSpeech(input)
     .replace(/ﷺ/g, ' صلى الله عليه وسلم ')
     .replace(/[﴿﴾«»❖۝◄←→•·]/g, ' ')
     .replace(/[—–]/g, '، ')
@@ -226,12 +259,12 @@ async function synthesizeSingleNeuralChunk(
 async function synthesizeNeuralArabicMp3(
   text: string,
   neuralVoiceShortName: string,
-  mode: 'poetry' | 'story' | 'explain'
+  mode: 'story' | 'explain'
 ): Promise<string> {
   return enqueueNeuralTask(async () => {
     const cleanText = sanitizeArabicForSsml(text);
     const chunks = splitIntoSpeechChunks(cleanText, 280);
-    const rate = mode === 'poetry' ? '-8%' : mode === 'story' ? '-4%' : '-3%';
+    const rate = mode === 'story' ? '-4%' : '-3%';
 
     const audioBuffers: Buffer[] = [];
     for (const chunk of chunks) {
@@ -309,69 +342,6 @@ function classifyGeminiError(err: unknown, contextLabel = 'الخدمة'): Parse
   };
 }
 
-async function synthesizeGeminiWav(
-  text: string,
-  voiceName: string,
-  mode: 'poetry' | 'story' | 'explain'
-): Promise<string> {
-  const styleMap: Record<string, string> = {
-    poetry:
-      'Dignified, melodious classical Arabic poetry recitation with clear diacritics, measured poetic cadence, and warm scholarly reverence.',
-    story:
-      'Warm, expressive Modern Standard Arabic educational storyteller, clear articulation, calm scholarly pacing suitable for teaching classical Islamic heritage.',
-    explain:
-      'Clear, friendly, articulate Arabic teacher explaining Quranic recitation rules slowly and clearly with natural pauses.',
-  };
-
-  const modelsToTry = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'];
-  let lastErr: unknown;
-
-  for (const model of modelsToTry) {
-    try {
-      const response = await getGeminiClient().models.generateContent({
-        model,
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              {
-                text,
-                speechMetadata: {
-                  style: styleMap[mode],
-                },
-              },
-            ],
-          },
-        ],
-        config: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: { voiceName },
-            },
-          },
-        },
-      });
-
-      const base64Audio =
-        response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-
-      if (!base64Audio) {
-        throw new Error('لم يُرجع نموذج الصوت بيانات صوتية صالحة.');
-      }
-      return base64Audio;
-    } catch (err) {
-      lastErr = err;
-      const classified = classifyGeminiError(err, 'صوت Gemini');
-      if (classified.code !== 'QUOTA_EXHAUSTED') {
-        throw err;
-      }
-    }
-  }
-
-  throw lastErr;
-}
-
 const SHATIBIYYAH_SYSTEM_INSTRUCTION = `أنت عالم متخصص ومعلّم ميسّر في علم القراءات السبع ومنظومة الشاطبية (حرز الأماني ووجه التهاني للإمام القاسم الشاطبي).
 تلتزم بدقة رموز الشاطبية المعتمدة:
 - الرموز الفردية: أبج (نافع، قالون، ورش)، دهز (ابن كثير، البزي، قنبل)، حطي (أبو عمرو، الدوري، السوسي)، كلم (ابن عامر، هشام، ابن ذكوان)، نصع (عاصم، شعبة، حفص)، فضق (حمزة، خلف، خلاد)، رست (الكسائي، أبو الحارث، الدوري).
@@ -383,16 +353,11 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
 
-  // 1. Arabic TTS Endpoint (Neural Arabic + Optional Gemini TTS)
+  // 1. Arabic narration endpoint (free Edge neural voice, prose only)
   app.post('/api/tts', async (req: Request, res: Response) => {
     try {
       const rawText = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
-      const requestedVoice =
-        typeof req.body?.voice === 'string' ? req.body.voice : 'hamed';
-      const mode: 'poetry' | 'story' | 'explain' =
-        req.body?.mode === 'poetry' || req.body?.mode === 'story' || req.body?.mode === 'explain'
-          ? req.body.mode
-          : 'story';
+      const mode: 'story' | 'explain' = req.body?.mode === 'story' ? 'story' : 'explain';
 
       if (!rawText) {
         res.status(400).json({ code: 'EMPTY_TEXT', error: 'النص المطلوب تحويله إلى صوت فارغ.' });
@@ -404,54 +369,23 @@ async function startServer() {
         return;
       }
 
-      const isGeminiVoice = GEMINI_VOICES.has(requestedVoice);
-      const neuralVoiceName = NEURAL_ARABIC_VOICES[requestedVoice] || NEURAL_ARABIC_VOICES.hamed;
-      const normalizedVoiceKey = isGeminiVoice
-        ? `gemini-${requestedVoice}`
-        : `neural-v2-${neuralVoiceName}`;
-      const ext: 'mp3' | 'wav' = isGeminiVoice ? 'wav' : 'mp3';
-      const mimeType = isGeminiVoice ? 'audio/wav' : 'audio/mpeg';
-
+      // Lexicon version is part of the key so cached audio is regenerated when pronunciations change.
       const cacheKey = crypto
         .createHash('sha256')
-        .update(`${normalizedVoiceKey}|${mode}|${rawText}`)
+        .update(`${NARRATION_VOICE}|lex-${LEXICON_VERSION}|${mode}|${rawText}`)
         .digest('hex');
 
-      const cached = await readPersistentAudioCache(cacheKey, ext, mimeType);
+      const cached = await readPersistentAudioCache(cacheKey, 'mp3', 'audio/mpeg');
       if (cached) {
         res.json({ audioBase64: cached.base64, mimeType: cached.mimeType, cached: true });
         return;
       }
 
-      if (isGeminiVoice) {
-        if (!process.env.GEMINI_API_KEY) {
-          res.status(503).json({
-            code: 'MISSING_KEY',
-            error: 'مفتاح Gemini API غير مهيأ حالياً. اختر صوت «حامد العربي الفصيح».',
-          });
-          return;
-        }
-        const wavBase64 = await synthesizeGeminiWav(rawText, requestedVoice, mode);
-        await writePersistentAudioCache(cacheKey, 'wav', { base64: wavBase64, mimeType: 'audio/wav' });
-        res.json({ audioBase64: wavBase64, mimeType: 'audio/wav', cached: false });
-        return;
-      }
-
-      const mp3Base64 = await synthesizeNeuralArabicMp3(rawText, neuralVoiceName, mode);
+      const mp3Base64 = await synthesizeNeuralArabicMp3(rawText, NARRATION_VOICE, mode);
       await writePersistentAudioCache(cacheKey, 'mp3', { base64: mp3Base64, mimeType: 'audio/mpeg' });
       res.json({ audioBase64: mp3Base64, mimeType: 'audio/mpeg', cached: false });
     } catch (err) {
-      const isGeminiReq = GEMINI_VOICES.has(String(req.body?.voice || ''));
-      if (isGeminiReq) {
-        const classified = classifyGeminiError(err, 'صوت Gemini');
-        res.status(classified.httpStatus).json({
-          code: classified.code,
-          error: classified.userMessage,
-        });
-        return;
-      }
-
-      console.warn('Neural Arabic TTS error:', err instanceof Error ? err.message : err);
+      console.warn('Narration TTS error:', err instanceof Error ? err.message : err);
       res.status(502).json({
         code: 'NEURAL_TTS_ERROR',
         error: 'تعذّر توليد الصوت العربي الآن، يرجى الضغط على تشغيل للمحاولة مرة أخرى.',

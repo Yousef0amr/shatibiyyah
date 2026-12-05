@@ -16,10 +16,8 @@ import {
   fetchArabicNarrationUrl,
   NarrationMode,
   prefetchArabicNarration,
-  TtsRequestError,
-  VOICE_OPTIONS,
-  VoiceOption,
 } from '../utils/audioPlayer';
+import { playVerseRecitation, VersePlayback } from '../utils/verseRecitation';
 import { ChapterVisualDiagram } from './ChapterVisualDiagram';
 
 interface VideoSceneItem {
@@ -38,8 +36,6 @@ interface VideoSceneItem {
 
 interface StoryVideoPlayerProps {
   chapter: Chapter;
-  voice: VoiceOption;
-  onVoiceChange: (voice: VoiceOption) => void;
   compact?: boolean;
 }
 
@@ -55,8 +51,6 @@ function formatTime(seconds: number): string {
 
 export function StoryVideoPlayer({
   chapter,
-  voice,
-  onVoiceChange,
   compact = false,
 }: StoryVideoPlayerProps) {
   const scenes: VideoSceneItem[] = useMemo(() => {
@@ -90,8 +84,9 @@ export function StoryVideoPlayer({
         label: 'البيت الشاهد',
         title: `البيت رقم ${leadVerse.number} من منظومة الشاطبية`,
         subtitle: leadVerse.simpleExplanation,
-        narrationText: `${leadVerse.sadr}، ${leadVerse.ajuz}. ومعناه المبسط: ${leadVerse.simpleExplanation}`,
-        narrationMode: 'poetry',
+        // The verse itself is played from the human recitation, then this explanation is narrated.
+        narrationText: `ومعناه المبسط: ${leadVerse.simpleExplanation}`,
+        narrationMode: 'explain',
         visualType: 'verse',
         verseSadr: leadVerse.sadr,
         verseAjuz: leadVerse.ajuz,
@@ -112,10 +107,10 @@ export function StoryVideoPlayer({
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [audioError, setAudioError] = useState<string | null>(null);
-  const [isQuotaError, setIsQuotaError] = useState(false);
   const [hasStartedOnce, setHasStartedOnce] = useState(false);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const verseRef = useRef<VersePlayback | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const timerRef = useRef<number | null>(null);
 
@@ -125,6 +120,8 @@ export function StoryVideoPlayer({
   const stopPlayback = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
+    verseRef.current?.stop();
+    verseRef.current = null;
     if (timerRef.current) {
       window.clearInterval(timerRef.current);
       timerRef.current = null;
@@ -147,7 +144,6 @@ export function StoryVideoPlayer({
     setCurrentTime(0);
     setDuration(0);
     setAudioError(null);
-    setIsQuotaError(false);
   }, [chapter.id, stopPlayback]);
 
   // Cleanup on unmount
@@ -176,10 +172,9 @@ export function StoryVideoPlayer({
   }, [scenes.length]);
 
   const playSceneAudio = useCallback(
-    async (scene: VideoSceneItem, selectedVoice: VoiceOption, idx: number) => {
+    async (scene: VideoSceneItem, idx: number) => {
       stopPlayback();
       setAudioError(null);
-      setIsQuotaError(false);
       setCurrentTime(0);
       setDuration(0);
 
@@ -207,28 +202,37 @@ export function StoryVideoPlayer({
       setIsLoadingAudio(true);
 
       try {
-        const audioUrl = await fetchArabicNarrationUrl(
+        // Start fetching the explanation narration while the verse is being recited.
+        const narrationPromise = fetchArabicNarrationUrl(
           scene.narrationText,
-          selectedVoice,
           scene.narrationMode,
           controller.signal
         );
+        narrationPromise.catch(() => {});
+
+        if (scene.verseNumber !== undefined) {
+          const recitation = playVerseRecitation(scene.verseNumber, {
+            playbackRate,
+            onProgress: (t) => setCurrentTime(t),
+          });
+          verseRef.current = recitation;
+          setDuration(recitation.duration);
+          setIsLoadingAudio(false);
+          await recitation.done;
+          verseRef.current = null;
+          if (controller.signal.aborted) return;
+          setCurrentTime(0);
+          setDuration(0);
+        }
+
+        const audioUrl = await narrationPromise;
 
         if (controller.signal.aborted) return;
 
-        // Prefetch next scene silently for gapless video playback (for unlimited neural voices)
+        // Prefetch next scene silently for gapless video playback
         const nextScene = scenes[idx + 1];
-        if (
-          nextScene &&
-          (selectedVoice === 'hamed' ||
-            selectedVoice === 'shakir' ||
-            selectedVoice === 'zariyah')
-        ) {
-          prefetchArabicNarration(
-            nextScene.narrationText,
-            selectedVoice,
-            nextScene.narrationMode
-          );
+        if (nextScene) {
+          prefetchArabicNarration(nextScene.narrationText, nextScene.narrationMode);
         }
 
         const audio = new Audio(audioUrl);
@@ -252,16 +256,9 @@ export function StoryVideoPlayer({
         if (controller.signal.aborted) return;
         setIsLoadingAudio(false);
         setIsPlaying(false);
-        if (err instanceof TtsRequestError && err.code === 'QUOTA_EXHAUSTED') {
-          setIsQuotaError(true);
-          setAudioError(err.message);
-        } else {
-          const msg =
-            err instanceof Error
-              ? err.message
-              : 'تعذّر تشغيل السرد الصوتي لهذا المشهد.';
-          setAudioError(msg);
-        }
+        setAudioError(
+          err instanceof Error ? err.message : 'تعذّر تشغيل السرد الصوتي لهذا المشهد.'
+        );
       }
     },
     [advanceOrFinish, isMuted, playbackRate, scenes, stopPlayback]
@@ -269,8 +266,8 @@ export function StoryVideoPlayer({
 
   useEffect(() => {
     if (!isPlaying) return;
-    void playSceneAudio(activeScene, voice, sceneIndex);
-  }, [isPlaying, sceneIndex, voice, activeScene, playSceneAudio]);
+    void playSceneAudio(activeScene, sceneIndex);
+  }, [isPlaying, sceneIndex, activeScene, playSceneAudio]);
 
   const handleTogglePlay = () => {
     setHasStartedOnce(true);
@@ -440,25 +437,10 @@ export function StoryVideoPlayer({
           >
             <span className="leading-relaxed">{audioError}</span>
             <div className="flex flex-wrap items-center gap-3 shrink-0">
-              {isQuotaError && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAudioError(null);
-                    setIsQuotaError(false);
-                    onVoiceChange('hamed');
-                    setIsPlaying(true);
-                  }}
-                  className="px-3 py-1.5 bg-[#E7D7B5] text-[#141A18] font-semibold rounded-md hover:bg-white transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  التبديل لصوت حامد الفصيح
-                </button>
-              )}
               <button
                 type="button"
                 onClick={() => {
                   setAudioError(null);
-                  setIsQuotaError(false);
                   setIsMuted(true);
                   setIsPlaying(true);
                 }}
@@ -572,23 +554,6 @@ export function StoryVideoPlayer({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Voice Selector */}
-            <select
-              value={voice}
-              onChange={(e) => {
-                setAudioError(null);
-                setIsQuotaError(false);
-                onVoiceChange(e.target.value as VoiceOption);
-              }}
-              aria-label="اختيار صوت الراوي"
-              className="bg-white/10 border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#E7D7B5]"
-            >
-              {VOICE_OPTIONS.map((opt) => (
-                <option key={opt.id} value={opt.id} className="text-[#1C1917]">
-                  {opt.label}
-                </option>
-              ))}
-            </select>
 
             {/* Playback Speed */}
             <button

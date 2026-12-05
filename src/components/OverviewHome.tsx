@@ -5,15 +5,12 @@ import {
   stripArabicDiacritics,
   TOTAL_SHATIBIYYAH_VERSES,
 } from '../data/shatibiyyahCatalog';
-import { VoiceOption } from '../utils/audioPlayer';
 import { ResilientImage } from './ResilientImage';
 import { StoryVideoPlayer } from './StoryVideoPlayer';
 
 interface OverviewHomeProps {
   chapters: Chapter[];
   completedChapterIds: string[];
-  voice: VoiceOption;
-  onVoiceChange: (voice: VoiceOption) => void;
   onOpenChapter: (chapterId: string, initialVerseNumber?: number) => void;
   onOpenSymbols: () => void;
   onOpenQuiz: () => void;
@@ -24,8 +21,6 @@ type FilterTab = 'all' | ChapterCategory;
 export function OverviewHome({
   chapters,
   completedChapterIds,
-  voice,
-  onVoiceChange,
   onOpenChapter,
   onOpenSymbols,
   onOpenQuiz,
@@ -229,8 +224,6 @@ export function OverviewHome({
           <div className="lg:col-span-8">
             <StoryVideoPlayer
               chapter={previewChapter}
-              voice={voice}
-              onVoiceChange={onVoiceChange}
               compact
             />
           </div>

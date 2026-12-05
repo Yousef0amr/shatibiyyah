@@ -13,7 +13,6 @@ import {
 } from 'lucide-react';
 import { Chapter, ChapterCategory, PoemVerse } from '../data/types';
 import { stripArabicDiacritics } from '../data/shatibiyyahCatalog';
-import { VoiceOption } from '../utils/audioPlayer';
 import {
   ChapterStoryPayload,
   fetchChapterStory,
@@ -31,8 +30,6 @@ interface ChapterReaderProps {
   activeChapterId: string;
   initialVerseNumber?: number | null;
   completedChapterIds: string[];
-  voice: VoiceOption;
-  onVoiceChange: (voice: VoiceOption) => void;
   onSelectChapter: (chapterId: string, verseNumber?: number) => void;
   onToggleComplete: (chapterId: string) => void;
   onOpenSymbols: () => void;
@@ -43,8 +40,6 @@ export function ChapterReader({
   activeChapterId,
   initialVerseNumber,
   completedChapterIds,
-  voice,
-  onVoiceChange,
   onSelectChapter,
   onToggleComplete,
   onOpenSymbols,
@@ -482,8 +477,6 @@ export function ChapterReader({
             <section className="space-y-8">
               <StoryVideoPlayer
                 chapter={chapter}
-                voice={voice}
-                onVoiceChange={onVoiceChange}
               />
 
               <div className="bg-white border border-[#E5E1D8] rounded-xl p-6 sm:p-8 space-y-8">
@@ -513,8 +506,6 @@ export function ChapterReader({
                       <AudioClipButton
                         text={`${chapter.storyTitle}. ${chapter.storyIntro}`}
                         label="استمع لمقدمة القصة"
-                        voice={voice}
-                        onFallbackToHamed={() => onVoiceChange('hamed')}
                         mode="story"
                       />
                     </div>
@@ -550,8 +541,6 @@ export function ChapterReader({
                         <AudioClipButton
                           text={`${scene.sceneTitle}. ${scene.narration} ${scene.lessonCue}`}
                           label="استمع للمشهد"
-                          voice={voice}
-                          onFallbackToHamed={() => onVoiceChange('hamed')}
                           mode="story"
                         />
                       </div>
@@ -636,19 +625,14 @@ export function ChapterReader({
                   </div>
                   <div className="flex flex-wrap items-center justify-center gap-3">
                     <AudioClipButton
-                      text={`${activeVerse.sadr}، ${activeVerse.ajuz}`}
-                      label="استمع لإنشاد البيت"
-                      voice={voice}
-                      onFallbackToHamed={() => onVoiceChange('hamed')}
-                      mode="poetry"
+                      verseNumber={activeVerse.number}
+                      label="استمع لتلاوة البيت"
                       variant="primary"
                     />
                     {activeVerse.simpleExplanation && (
                       <AudioClipButton
                         text={`البيت رقم ${activeVerse.number}. ${activeVerse.simpleExplanation} ${activeVerse.practicalTakeaway}`}
                         label="استمع للشرح الميسّر"
-                        voice={voice}
-                        onFallbackToHamed={() => onVoiceChange('hamed')}
                         mode="explain"
                       />
                     )}
@@ -880,8 +864,6 @@ export function ChapterReader({
                       <AudioClipButton
                         text={`${chapter.classicalBab}. ${chapter.simplifiedSummary}`}
                         label="استمع لخلاصة الباب"
-                        voice={voice}
-                        onFallbackToHamed={() => onVoiceChange('hamed')}
                         mode="explain"
                       />
                     </div>

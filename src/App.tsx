@@ -8,14 +8,12 @@ import { OverviewHome } from './components/OverviewHome';
 import { ChapterReader } from './components/ChapterReader';
 import { SymbolDecoder } from './components/SymbolDecoder';
 import { MasterQuiz } from './components/MasterQuiz';
-import { VoiceOption } from './utils/audioPlayer';
 
 const STORAGE_COMPLETED_KEY = 'shatibiyyah_completed_chapters_v2';
 const STORAGE_LAST_CHAPTER_KEY = 'shatibiyyah_last_chapter_v2';
 
 export default function App() {
   const [activeView, setActiveView] = useState<AppView>('home');
-  const [voice, setVoice] = useState<VoiceOption>('hamed');
   const [initialVerseNumber, setInitialVerseNumber] = useState<number | null>(null);
 
   const [activeChapterId, setActiveChapterId] = useState<string>(() => {
@@ -108,8 +106,6 @@ export default function App() {
           <OverviewHome
             chapters={ALL_SHATIBIYYAH_CHAPTERS}
             completedChapterIds={completedChapterIds}
-            voice={voice}
-            onVoiceChange={setVoice}
             onOpenChapter={handleOpenChapter}
             onOpenSymbols={() => handleNavigate('symbols')}
             onOpenQuiz={() => handleNavigate('quiz')}
@@ -122,8 +118,6 @@ export default function App() {
             activeChapterId={activeChapterId}
             initialVerseNumber={initialVerseNumber}
             completedChapterIds={completedChapterIds}
-            voice={voice}
-            onVoiceChange={setVoice}
             onSelectChapter={handleOpenChapter}
             onToggleComplete={handleToggleComplete}
             onOpenSymbols={() => handleNavigate('symbols')}
