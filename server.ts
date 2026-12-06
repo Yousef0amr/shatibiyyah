@@ -26,7 +26,7 @@ const EXPLAIN_CACHE_DIR = path.join(BASE_CACHE_DIR, 'explanations');
 
 // Free Microsoft Edge neural voice (no API key). Verses are never synthesized:
 // the client plays a human recitation for them; this voice only reads prose.
-const NARRATION_VOICE = 'ar-SA-HamedNeural';
+const NARRATION_VOICE = 'ar-JO-TaimNeural';
 
 function readDataJson<T>(file: string): T {
   return JSON.parse(readFileSync(path.resolve(__dirname, 'src/data', file), 'utf8')) as T;
